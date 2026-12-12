@@ -1,4 +1,4 @@
-# LoopWeaver — command line
+# Flowloops (`loop_weaver`) — command line
 
 ```
 loop_weaver mesh.obj [mesh.field] [options]
@@ -6,8 +6,8 @@ loop_weaver mesh.obj [mesh.field] [options]
 
 Without `-batch` the GUI opens with the mesh loaded and the options applied.
 With `-batch` the whole pipeline runs (symmetry cut, cleaning, cross field,
-decomposition, relaxation, final reconstruction), every output is saved next
-to the mesh, and the program quits.
+decomposition, relaxation, final reconstruction), every output is saved in
+the folder of the input mesh, and the program quits.
 
 Running `loop_weaver` without arguments prints the list of options.
 
@@ -39,6 +39,8 @@ settings file.
 | `mesh.obj` | input triangle mesh (non-manifold elements are split on load) |
 | `mesh.field` | optional cross field of the mesh (given after the mesh); without it the field is computed from the curvature |
 | `-batch` | process, save everything and quit |
+| `-saveminimal` | with `-batch`: save only the loops (`name.path`) and `name_settings.txt` |
+| `-saveminimal-batch` | same as `-batch -saveminimal` |
 | `-settings <file>` | settings file to use instead of `loopweaver_settings.txt` |
 
 ### Decomposition
@@ -81,12 +83,13 @@ Unknown options are reported and ignored.
 
 ## Output files
 
-With `-batch` (or *Save All* in the GUI), in the current working directory
-(not next to the mesh), for an input mesh `name.obj`:
+With `-batch` (or *Save All* in the GUI), in the folder of the input mesh
+`name.obj` (wherever `loop_weaver` is launched from):
 
 | File | Content |
 |---|---|
-| `name.path` | the loops, as sequences of vertex indices of `name_remeshed.obj`. Each path starts with a header line `P <i>`; the paths lying on the sharp features are marked `P <i> S` |
+| `name.path` | the loops independent from the mesh: the points, then the loops as point indices (format below) |
+| `name.path_embed` | the same loops as sequences of vertex indices of `name_remeshed.obj` (the old `.path`) |
 | `name_remeshed.obj` | the processed mesh the paths refer to (cleaned, refined; with symmetry the mirrored whole mesh) |
 | `name_edge.obj` | the loops as an edge mesh |
 | `name_solved.obj` | the final reconstructed surface |
@@ -96,6 +99,50 @@ With `-batch` (or *Save All* in the GUI), in the current working directory
 
 The exchange files of the surfacing solver (`.curve`, `.cycle`,
 `.normalcurve`, `.feat`, `.curve_types`) are deleted at the end.
+
+With `-batch -saveminimal` (or *Save Minimal* in the GUI) only `name.path`
+and `name_settings.txt` are saved.
+
+### Loop files
+
+Both loop files list the same loops in the same order: first the loops of
+the decomposition, then one closed loop for each border of the mesh. Each
+loop starts with a header line:
+
+| Header | Loop |
+|---|---|
+| `P <i>` | a loop of the decomposition |
+| `P <i> S` | a loop lying on the sharp features (all its edges are sharp feature edges) |
+| `P <i> B` | a border of the mesh (one closed loop for each border) |
+
+`name.path` is independent from the mesh: first all the points used by the
+loops (`V <n>`, then `n` lines `x y z`; a point shared by several loops is
+written once), then the loops, each one as its header followed by one point
+index per line (0-based, in the `V` list):
+
+```
+V 5
+x0 y0 z0
+x1 y1 z1
+x2 y2 z2
+x3 y3 z3
+x4 y4 z4
+P 0
+0
+1
+2
+P 1 S
+3
+1
+4
+3
+```
+
+A closed loop repeats its first point at the end (loop 1 above).
+
+`name.path_embed` has the same loops, each header followed by one vertex
+index of `name_remeshed.obj` per line (no `V` list); a closed loop repeats
+its first vertex at the end.
 
 ## Examples
 
@@ -114,31 +161,31 @@ The exchange files of the surfacing solver (`.curve`, `.cycle`,
 
 # repeat a previous run
 ./loop_weaver model.obj -batch -settings model_settings.txt
+
+# only the loops and the settings
+./loop_weaver model.obj -batch -saveminimal
 ```
 
 ## Batch scripts
 
-The four scripts `run_scripts/run_weaver_{features,no_features}_{symm,no_symm}.sh`
-run `build/loop_weaver -batch` on all the `.obj` of a folder:
+The four scripts `run_weaver_{features,no_features}_{symm,no_symm}.sh` run
+`loop_weaver -batch` on all the `.obj` of a folder:
 
 ```bash
-./run_scripts/run_weaver_features_symm.sh <folder> [extra loop_weaver options]
+./run_weaver_features_symm.sh <folder> [extra loop_weaver options]
 ```
 
 | Script | Options |
 |---|---|
-| `run_weaver_features_symm.sh` | `-symm -angle 45 -error_setup 1 -subsampl 2` |
-| `run_weaver_features_no_symm.sh` | `-no_symm -angle 45 -error_setup 1 -subsampl 2` |
-| `run_weaver_no_features_symm.sh` | `-symm -angle 180 -error_setup 1 -subsampl 2` |
-| `run_weaver_no_features_no_symm.sh` | `-no_symm -angle 180 -error_setup 1 -subsampl 2` |
+| `run_weaver_features_symm.sh` | `-symm -angle 45 -subsampl 2` |
+| `run_weaver_features_no_symm.sh` | `-no_symm -angle 45 -subsampl 2` |
+| `run_weaver_no_features_symm.sh` | `-symm -angle 180 -subsampl 2` |
+| `run_weaver_no_features_no_symm.sh` | `-no_symm -angle 180 -subsampl 2` |
 
+The results of each mesh are saved in `<folder>`, next to the mesh (the
+processed meshes are then moved to `<folder>/done`, their results stay in
+`<folder>`).
 The extra options after the folder are passed to every run (for example
-`-no_dynamic -thinplate`). The scripts run from `build/`, so the outputs are
-written there; each mesh has a timeout of 1800 s, its outputs are moved to
-`build/done/`, and every run (options, success, error, timeout, time) is
-logged in `build/timeouts.txt`. The input meshes are left in place.
-
-`run_scripts/run_all_weaver.sh [dataset folder] [extra options]` runs the four
-variants over a dataset folder containing `no_symm_features/`,
-`symm_features/`, `no_symm_no_features/` and `symm_no_features/`, writing to
-`build/output/<variant>/es<preset>/`.
+`-no_dynamic -thinplate`, or `-saveminimal` to save only the loops). Each mesh has a timeout of 1800 s; the processed
+meshes are moved to `<folder>/done`, and every run (options, success,
+error, timeout, time) is logged in `timeouts.txt`.

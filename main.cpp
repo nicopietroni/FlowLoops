@@ -74,6 +74,7 @@
 #include <field_graph/normal_approx_decomposition_condition.h>
 #include <field_graph/side_curvature_condition.h>
 #include <field_graph/gaussian_curvature_condition.h>
+#include <segment3.h>
 #include <hausdorff.h>
 #include <local_operations/tri_remesh_parameter.h>
 #include <mesh_create.h>
@@ -162,6 +163,9 @@ bool has_cross_field = false;
 // the field has been loaded from file (it refers to the input mesh: kept
 // across the runs, while a computed field is recomputed)
 bool has_loaded_field = false;
+// -saveminimal: at the end of -batch save only the loops (.path) and the
+// settings file
+bool save_minimal = false;
 std::vector<Field::CrossF<ScalarType>> FaceCurvLoaded, VertCurvLoaded;
 int KernelNring = 3;
 ScalarType minQCrossVert, maxQCrossVert;
@@ -1002,13 +1006,24 @@ void SmoothField() {
 
 }
 
+// the base name of the output files: the input mesh path without the
+// extension, so the results are saved in the folder of the input mesh (not
+// in the current working directory)
+std::string OutputName() {
+  std::string Name = GetFilanameNoExtension(PathMesh);
+  if (PathMesh.find_last_of("/") == std::string::npos)
+    return Name;
+  return GetDirectory(PathMesh) + std::string("/") + Name;
+}
+
 void SaveTimings()
 {
   //MsecsSurfacing = LoopCond.timeSolve;
   MsecsSurfacing =
       loop_recon_local ? LoopCondLocal.timeSolveLocal : LoopCond.timeSolve;
   MsecsTracing = MsecsTotal - MsecsField - MsecsSurfacing;
-  std::string ProjName = GetFilanameNoExtension(PathMesh);
+  // std::string ProjName = GetFilanameNoExtension(PathMesh);
+  std::string ProjName = OutputName();
   std::string Timename = ProjName + std::string("_timings.txt");
   std::ofstream out(Timename);
   out << "Field: " << MsecsField << " ms" << std::endl;
@@ -1154,13 +1169,9 @@ void InitGLFW_Window() {
     exit(0);
   }
 
-  // In batch mode the window is only used as an offscreen render target for
-  // the output screenshots, so keep it hidden
-  if (do_Batch_compute)
-    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-
-  window = glfwCreateWindow(1280, 720, "Dear ImGui GLFW+OpenGL2 example", NULL,
-                            NULL);
+  // window = glfwCreateWindow(1280, 720, "Dear ImGui GLFW+OpenGL2 example", NULL,
+  //                           NULL);
+  window = glfwCreateWindow(1280, 720, "Flowloops", NULL, NULL);
 
   if (window == NULL) {
     exit(0);
@@ -1266,7 +1277,8 @@ void SetRenderBar() {
 void GetStreenShotMesh(std::string type) {
   // write code to get a screeshot of the openGL window will call in the
   // rendering loop also possible disable the GUI for the screenshot
-  std::string ProjName = GetFilanameNoExtension(PathMesh);
+  // std::string ProjName = GetFilanameNoExtension(PathMesh);
+  std::string ProjName = OutputName();
   std::string ScreenshotName = ProjName + "_" + type + std::string(".png");
   int width, height;
   glfwGetFramebufferSize(window, &width, &height);
@@ -1290,7 +1302,8 @@ void GetStreenShotMesh(std::string type) {
 // ScalarType TotEdgeLen = 0; (declared above)
 
 void SaveConfigFile() {
-  std::string ProjName = GetFilanameNoExtension(PathMesh);
+  // std::string ProjName = GetFilanameNoExtension(PathMesh);
+  std::string ProjName = OutputName();
   std::string ConfigName = ProjName + std::string("_config.txt");
   FILE *fout = fopen(ConfigName.c_str(), "w");
   if (fout) {
@@ -1371,8 +1384,138 @@ void FindSharpPaths(const std::vector<std::vector<int>> &VertPaths,
             << std::endl;
 }
 
+// the final paths (with symmetry the paths of both halves on the mirrored
+// mesh), as vertex index sequences of the current mesh
+void GetFinalVertPaths(std::vector<std::vector<int>> &VertPaths) {
+  MPatchDeco.GetVertexPaths(VertPaths);
+  if (mesh_reassembled)
+    VertPaths = ReassembledVertPaths;
+}
+
+// the border loops of the current mesh that correspond to the borders of the
+// input mesh (VertPos0): the decomposition removes the faces around the
+// sharp feature corners (SplitCornerFeatures) and the saved mesh has small
+// holes there, that are not borders of the model. Each input border loop
+// keeps the closest loop of the current mesh (average distance of a few of
+// its vertices from the input loop edges, within 2% of the diagonal: with
+// symmetry the mirrored half does not match exactly the input, up to ~1% on
+// the shirt); the other loops are skipped.
+void SelectInputBorderLoops(const std::vector<std::vector<int>> &BorderLoops,
+                            std::vector<bool> &Keep) {
+  Keep.assign(BorderLoops.size(), false);
+  std::vector<std::vector<int>> InputLoops;
+  getBorderSequncesVert(Connectivity0, InputLoops);
+  if (InputLoops.empty())
+    return;
+
+  Geo::Box3<ScalarType> Box;
+  for (size_t i = 0; i < VertPos0.size(); i++)
+    Box.Add(VertPos0[i]);
+  ScalarType MaxDist = Box.Diag() * (ScalarType)0.02;
+
+  const size_t NumTest = 10;
+  for (size_t l = 0; l < InputLoops.size(); l++) {
+    std::vector<Geo::Segment3<ScalarType>> InputBorder;
+    for (size_t j = 0; j < InputLoops[l].size(); j++)
+      InputBorder.push_back(Geo::Segment3<ScalarType>(
+          VertPos0[InputLoops[l][j]],
+          VertPos0[InputLoops[l][(j + 1) % InputLoops[l].size()]]));
+
+    int BestLoop = -1;
+    ScalarType BestAvg = std::numeric_limits<ScalarType>::max();
+    for (size_t b = 0; b < BorderLoops.size(); b++) {
+      const std::vector<int> &Loop = BorderLoops[b];
+      if (Loop.size() < 2)
+        continue;
+      size_t Step = std::max((size_t)1, Loop.size() / NumTest);
+      ScalarType SumD = 0, MaxD = 0;
+      int NumD = 0;
+      for (size_t i = 0; i < Loop.size(); i += Step) {
+        ScalarType MinD = std::numeric_limits<ScalarType>::max();
+        for (size_t j = 0; j < InputBorder.size(); j++)
+          MinD = std::min(MinD, Geo::Distance(InputBorder[j], VertPos[Loop[i]]));
+        SumD += MinD;
+        MaxD = std::max(MaxD, MinD);
+        NumD++;
+      }
+      if (MaxD > MaxDist)
+        continue;
+      ScalarType Avg = SumD / NumD;
+      if (Avg < BestAvg) {
+        BestAvg = Avg;
+        BestLoop = (int)b;
+      }
+    }
+    if (BestLoop >= 0)
+      Keep[BestLoop] = true;
+  }
+}
+
+// the loops: the final paths ("S" if on the sharp features) followed by one
+// closed loop for each border of the mesh ("B"). Saved twice:
+// <name>.path_embed  vertex indices of <name>_remeshed.obj (the old .path)
+// <name>.path        the points (once), then the loops as point indices,
+//                    independent from the mesh
+void SaveLoops(const std::string &ProjName,
+               const std::vector<std::vector<int>> &VertPaths,
+               bool save_embed = true) {
+  std::vector<bool> IsSharpPath;
+  FindSharpPaths(VertPaths, IsSharpPath);
+
+  std::vector<std::vector<int>> AllPaths = VertPaths;
+  std::vector<std::string> Marks(VertPaths.size(), std::string(""));
+  for (size_t i = 0; i < VertPaths.size(); i++)
+    if (IsSharpPath[i])
+      Marks[i] = "S";
+
+  // one closed loop for each border (first vertex repeated at the end, as
+  // the closed paths)
+  std::vector<std::vector<int>> BorderLoops;
+  getBorderSequncesVert(Connectivity, BorderLoops);
+  int NumBorder = 0, NumSkipped = 0;
+  // the holes left at the sharp corners are not borders of the model
+  std::vector<bool> KeepBorder;
+  SelectInputBorderLoops(BorderLoops, KeepBorder);
+  for (size_t i = 0; i < BorderLoops.size(); i++) {
+    if (BorderLoops[i].size() < 2)
+      continue;
+    if (!KeepBorder[i]) {
+      NumSkipped++;
+      continue;
+    }
+    BorderLoops[i].push_back(BorderLoops[i][0]);
+    AllPaths.push_back(BorderLoops[i]);
+    Marks.push_back("B");
+    NumBorder++;
+  }
+  std::cout << "Saved loops: " << VertPaths.size() << " paths, " << NumBorder
+            << " border loops (" << NumSkipped
+            << " holes not on the input border skipped)" << std::endl;
+
+  // not with -saveminimal
+  if (save_embed)
+    WritePath(ProjName + std::string(".path_embed"), AllPaths, Marks);
+  // WritePathPositions(ProjName + std::string(".path"), VertPos, AllPaths,
+  //                    Marks);
+  // all the points once (shared among the loops), then the loops as point
+  // indices
+  WritePathPoints(ProjName + std::string(".path"), VertPos, AllPaths, Marks);
+}
+
+// -saveminimal: only the loops (.path, positions) and the settings
+void SaveMinimal() {
+  // std::string ProjName = GetFilanameNoExtension(PathMesh);
+  std::string ProjName = OutputName();
+  std::vector<std::vector<int>> VertPaths;
+  GetFinalVertPaths(VertPaths);
+  // SaveLoops(ProjName, VertPaths);
+  SaveLoops(ProjName, VertPaths, false);
+  Settings.Save(ProjName + std::string("_settings.txt"));
+}
+
 void SaveAll() {
-  std::string ProjName = GetFilanameNoExtension(PathMesh);
+  // std::string ProjName = GetFilanameNoExtension(PathMesh);
+  std::string ProjName = OutputName();
 
   // SaveTimings(); (below, after the edge length)
 
@@ -1405,10 +1548,13 @@ void SaveAll() {
   std::string LoopsName = ProjName + std::string(".path");
   std::string FieldName = ProjName + std::string(".field");
   // WritePath(LoopsName, VertPaths);
-  // the paths on the sharp features marked ("P <i> S")
-  std::vector<bool> IsSharpPath;
-  FindSharpPaths(VertPaths, IsSharpPath);
-  WritePath(LoopsName, VertPaths, IsSharpPath);
+  // // the paths on the sharp features marked ("P <i> S")
+  // std::vector<bool> IsSharpPath;
+  // FindSharpPaths(VertPaths, IsSharpPath);
+  // WritePath(LoopsName, VertPaths, IsSharpPath);
+  // the loops as positions (.path) and as vertex indices (.path_embed), with
+  // the sharp ("S") and border ("B") marks
+  SaveLoops(ProjName, VertPaths);
   WriteField(FieldName, VertCurv, FaceCurv);
   WriteOBJ(ProjName + std::string("_remeshed.obj"), VertPos, Connectivity);
   WriteOBJ(ProjName + std::string("_solved.obj"), SolvedVertPos,
@@ -1609,7 +1755,8 @@ void UpdateReconstruction() {
 }
 
 void SaveReconstruction() {
-  std::string ProjName = GetFilanameNoExtension(PathMesh);
+  // std::string ProjName = GetFilanameNoExtension(PathMesh);
+  std::string ProjName = OutputName();
   WriteOBJ(ProjName + std::string("_solved.obj"), SolvedVertPos,
            SolvedConnectivity);
   std::cout << "Saved " << ProjName << "_solved.obj" << std::endl;
@@ -1639,7 +1786,11 @@ void ColorByReconstructionError(int mode) {
 // batch: process and save everything
 void ProcessAll() {
   RunBatch();
-  SaveAll();
+  // SaveAll();
+  if (save_minimal)
+    SaveMinimal();
+  else
+    SaveAll();
   // ExtractDual();
   // get_screenshot_original = true;
 }
@@ -1953,7 +2104,8 @@ void SetConditionsBar() {
 // }
 
 void SetToolBar() {
-  ImGui::Begin("Loop Weaver", NULL, ImGuiWindowFlags_AlwaysAutoResize);
+  // ImGui::Begin("Loop Weaver", NULL, ImGuiWindowFlags_AlwaysAutoResize);
+  ImGui::Begin("Flowloops", NULL, ImGuiWindowFlags_AlwaysAutoResize);
 
   bool OldUseSymmetry = UseSymmetry;
   ImGui::Checkbox("Use Symmetry", &UseSymmetry);
@@ -2021,6 +2173,9 @@ void SetToolBar() {
   ImGui::SameLine();
   if (ImGui::Button("Save All"))
     SaveAll();
+  ImGui::SameLine();
+  if (ImGui::Button("Save Minimal"))
+    SaveMinimal();
 
   ImGui::Separator();
   // if (ImGui::CollapsingHeader("Test")) {
@@ -2512,6 +2667,9 @@ void RegisterSettings(LoopWeaverSettings &S) {
 void PrintUsage() {
   std::cout << "usage: loop_weaver mesh.obj [mesh.field] [options]\n"
             << " -batch                 process, save everything and quit\n"
+            << " -saveminimal           with -batch save only the loops\n"
+            << "                        (.path) and the settings\n"
+            << " -saveminimal-batch     same as -batch -saveminimal\n"
             << " -settings <file>       default settings file\n"
             << " -symm / -no_symm       symmetry (plane x=0)\n"
             << " -split / -no_split     split when final remove\n"
@@ -2583,6 +2741,17 @@ bool ParseCommandLine(int argc, char *argv[]) {
 
     if (Arg == "-batch") {
       do_Batch_compute = true;
+      continue;
+    }
+    // with -batch save only the loops and the settings file
+    if (Arg == "-saveminimal") {
+      save_minimal = true;
+      continue;
+    }
+    // -batch and -saveminimal together
+    if (Arg == "-saveminimal-batch") {
+      do_Batch_compute = true;
+      save_minimal = true;
       continue;
     }
     // already read before the settings
