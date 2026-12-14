@@ -4,20 +4,6 @@ Edward Su, Nico Pietroni, Nicholas Vining, Alla Sheffer <br/>
 
 ![alt text](teaser.jpg)
 
-## Contents
-
-- [Abstract](#abstract)
-- [Data and download](#data)
-- [Build](#build)
-- [Usage](#usage)
-- [Parameters](#parameters-settings-file-and-command-line)
-- [Command-line options](#options)
-- [Output files](#output-files)
-- [Loop files](#loop-files)
-- [Examples](#examples)
-- [Batch scripts](#batch-scripts)
-
-## Abstract
 Sparse, descriptive networks of 3D curves can efficiently represent complex free-form shapes, and serve as both a useful design tool and a powerful compact shape representation. Despite their utility, extracting these descriptive curve networks from shapes described using standard representations such as triangular meshes remains a challenging and open problem. Previous approach for generating such networks required well-behaved, spiral-free, curvature-aligned, quad-dominant meshes as inputs, but these meshes are themselves challenging to generate reliably. We present FlowLoops, an algorithm for extracting descriptive, compact 3D curve networks from general triangular meshes.
 
 We observe that descriptive curves are expected to align with the curvature field in anisotropic surface areas and smoothly extend into isotropic areas following approximately geodesic directions, and that the descriptiveness of a given curve network can be explicitly evaluated by using it to reconstruct a surface and measuring the difference between the reconstructed and input surfaces. We consequently cast the problem of extracting a descriptive curve network as one of tracing a minimal set of field-aligned curves across a smooth, curvature-aligned, branched covering of the surface. When placing the curves we achieve sparsity by maximizing the spacing between them while ensuring accurate reconstruction. We validate our approach by extracting descriptive curve networks from a wide range of challenging inputs, and demonstrate that our method produces curve networks that accurately reproduce the original input surface. We further compare our results against potential alternative demonstrating their generality and superior descriptive power.
@@ -304,30 +290,3 @@ its first vertex at the end.
 # only the loops and the settings
 ./build/loop_weaver model.obj -batch -saveminimal
 ```
-
-## Batch scripts
-
-The four scripts `run_weaver_{features,no_features}_{symm,no_symm}.sh` run
-`loop_weaver -batch` on all the `.obj` of a folder:
-
-```bash
-./run_scripts/run_weaver_features_symm.sh <folder> [extra loop_weaver options]
-```
-
-| Script | Options |
-|---|---|
-| `run_weaver_features_symm.sh` | `-symm -angle 45 -subsampl 2` |
-| `run_weaver_features_no_symm.sh` | `-no_symm -angle 45 -subsampl 2` |
-| `run_weaver_no_features_symm.sh` | `-symm -angle 180 -subsampl 2` |
-| `run_weaver_no_features_no_symm.sh` | `-no_symm -angle 180 -subsampl 2` |
-
-The results of each mesh are saved in `<folder>`, next to the mesh (the
-processed meshes are then moved to `<folder>/done`, their results stay in
-`<folder>`).
-The extra options after the folder are passed to every run (for example
-`-no_dynamic -thinplate`, or `-saveminimal` to save only the loops). Each mesh has a timeout of 1800 s, and every run (options, success,
-error, timeout, time) is logged in `timeouts.txt`.
-
-## Support
-
-In case you have technical issues with the project, please raise an issue on GitHub.
